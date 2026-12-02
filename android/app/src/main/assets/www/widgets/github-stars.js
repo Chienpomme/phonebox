@@ -60,7 +60,8 @@ function fit(list) {
 W['github-stars'] = {
   needs: ['tick'],
   create(box, { o }) {
-    const listed = lines(o.repos, []);
+    // an array of names, as the editor saves it: the agent reads nothing else, so neither does the widget
+    const listed = Array.isArray(o.repos) ? lines(o.repos, []) : [];
     const seen = new Set();
     // each repository once, in any letter case; what is not owner/name shows as such, and is never asked
     const wanted = listed.map((x) => ({ text: x, name: repoName(x) }))

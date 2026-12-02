@@ -137,14 +137,20 @@ public sealed partial class GitHubStars : BackgroundService
         var (wanted, _) = Wanted(_config.Get());
         foreach (var key in _repos.Keys)
             if (!wanted.Contains(key, StringComparer.OrdinalIgnoreCase)) _repos.TryRemove(key, out _);
+        PruneHistory(DateOnly.FromDateTime(_now().DateTime));
         foreach (var repo in wanted)
         {
             var e = _repos.GetOrAdd(repo, r => new Entry(r));
             if (_now() < _blockedUntil) return; // the limit is per address: nothing is asked until it resets
             if (_now() < e.NextAt) continue;
+            // a read before this one can take seconds: a repository taken off the list meanwhile is not asked
+            if (!Listed(repo)) { _repos.TryRemove(repo, out _); continue; }
             await ReadAsync(e, ct);
         }
     }
+
+    /// <summary>Whether a widget on an enabled page still lists the repository, among the ones read.</summary>
+    private bool Listed(string repo) => Wanted(_config.Get()).Read.Contains(repo, StringComparer.OrdinalIgnoreCase);
 
     private async Task ReadAsync(Entry e, CancellationToken ct)
     {
@@ -156,11 +162,11 @@ public sealed partial class GitHubStars : BackgroundService
             // as for the update check: GitHub sometimes turns away an anonymous request with a 5xx while it serves a
             // signed-in one, so only that is asked again with the gh CLI's token. A 404 is never retried with it: a private
             // or mistyped repository stays "not found", so the widget only ever shows public repositories
-            if (answer.Status >= 500 && await _token(ct) is { } token) answer = await SendAsync(url, token, ct);
+            if (answer.Status >= 500 && Listed(e.Repo) && await _token(ct) is { } token) answer = await SendAsync(url, token, ct);
             error = Handle(e, answer);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { error = "network"; }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { error = "network"; } // a deadline too
         catch (Exception ex) when (ex is InvalidDataException or JsonException) { error = "other"; }
         if (error is null) return;
         e.Error = error;
@@ -178,8 +184,17 @@ public sealed partial class GitHubStars : BackgroundService
         if (a.Status == 200)
         {
             using var doc = JsonDocument.Parse(a.Body!);
-            if (!doc.RootElement.TryGetProperty("stargazers_count", out var s) || !s.TryGetInt32(out var stars) || stars < 0)
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("stargazers_count", out var s)
+                || s.ValueKind != JsonValueKind.Number || !s.TryGetInt32(out var stars) || stars < 0)
                 throw new InvalidDataException("no star count in the answer");
+            // public repositories only: a private one read through the token (after a 5xx) is not found, as without it
+            if (!root.TryGetProperty("private", out var priv) || priv.ValueKind != JsonValueKind.False)
+            {
+                e.Stars = null;
+                e.NextAt = now + Interval;
+                return "notFound";
+            }
             e.Stars = stars;
             e.Error = null;
             e.Updated = now.ToUnixTimeMilliseconds();
@@ -221,8 +236,16 @@ public sealed partial class GitHubStars : BackgroundService
 
     internal sealed record Answer(int Status, string? Body, long? Remaining, long? Reset, long? RetryAfterSec);
 
-    private async Task<Answer> SendAsync(string url, string? token, CancellationToken ct)
+    /// <summary>How long one request may take, headers and body together.</summary>
+    internal TimeSpan RequestDeadline = TimeSpan.FromSeconds(15); // internal: tests wait less
+
+    private async Task<Answer> SendAsync(string url, string? token, CancellationToken stop)
     {
+        // HttpClient's own timeout ends with the headers; this deadline covers the body too, so a stalled answer
+        // can't hold up the other repositories
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        deadline.CancelAfter(RequestDeadline);
+        var ct = deadline.Token;
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         if (token is not null && UpdateService.IsGitHubApi(url)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -291,12 +314,36 @@ public sealed partial class GitHubStars : BackgroundService
             if (!history.TryGetValue(repo, out var days)) history[repo] = days = [];
             if (days.TryGetValue(day, out var had) && had == stars) return;
             days[day] = stars;
-            foreach (var d in days.Keys.Where(d => day.DayNumber - d.DayNumber >= HistoryDays).ToList()) days.Remove(d);
-            foreach (var r in history.Where(kv => kv.Value.Count == 0 || day.DayNumber - kv.Value.Keys.Max().DayNumber >= HistoryDays)
-                .Select(kv => kv.Key).ToList()) history.Remove(r);
+            Expire(history, day);
             while (history.Count > HistoryRepos) history.Remove(history.MinBy(kv => kv.Value.Keys.Max()).Key);
             Save(history);
         }
+    }
+
+    private DateOnly _pruned;
+
+    /// <summary>Once a day, also with no widget left: counts older than <see cref="HistoryDays"/> go, for every repository.</summary>
+    private void PruneHistory(DateOnly today)
+    {
+        if (_pruned == today) return;
+        _pruned = today;
+        lock (_historyLock)
+        {
+            var history = History();
+            if (Expire(history, today)) Save(history);
+        }
+    }
+
+    /// <summary>Removes each repository's counts older than <see cref="HistoryDays"/>, and a repository left with none.</summary>
+    private static bool Expire(Dictionary<string, SortedDictionary<DateOnly, int>> history, DateOnly today)
+    {
+        var changed = false;
+        foreach (var (repo, days) in history.ToList())
+        {
+            foreach (var d in days.Keys.Where(d => today.DayNumber - d.DayNumber >= HistoryDays).ToList()) changed |= days.Remove(d);
+            if (days.Count == 0) changed |= history.Remove(repo);
+        }
+        return changed;
     }
 
     /// <summary>The history, read once; a missing, unreadable or malformed file starts over.</summary>
@@ -308,13 +355,15 @@ public sealed partial class GitHubStars : BackgroundService
         {
             if (!File.Exists(_historyPath)) return _history;
             using var doc = JsonDocument.Parse(File.ReadAllText(_historyPath));
-            if (!doc.RootElement.TryGetProperty("repos", out var repos) || repos.ValueKind != JsonValueKind.Object) return _history;
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("repos", out var repos)
+                || repos.ValueKind != JsonValueKind.Object) return _history;
             foreach (var repo in repos.EnumerateObject().Take(HistoryRepos))
             {
                 if (Normalize(repo.Name) is not { } name || repo.Value.ValueKind != JsonValueKind.Object) continue;
                 var days = new SortedDictionary<DateOnly, int>();
                 foreach (var day in repo.Value.EnumerateObject().Take(HistoryDays))
-                    if (DateOnly.TryParseExact(day.Name, "yyyy-MM-dd", out var d) && day.Value.TryGetInt32(out var n) && n >= 0) days[d] = n;
+                    if (DateOnly.TryParseExact(day.Name, "yyyy-MM-dd", out var d) && day.Value.ValueKind == JsonValueKind.Number
+                        && day.Value.TryGetInt32(out var n) && n >= 0) days[d] = n;
                 if (days.Count > 0) _history[name] = days;
             }
         }

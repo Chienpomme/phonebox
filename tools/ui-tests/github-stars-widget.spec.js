@@ -77,3 +77,16 @@ test('it speaks the panel language and formats the count for it', async ({ page 
   await expect(row.locator('.gs-chg').nth(0)).toHaveText(/^\+\d+ heute$/);
   await expect(row.locator('.gs-chg').nth(1)).toHaveText(/^\+\d+ in 7 Tagen$/);
 });
+
+test('a card in a Smart Stack gets its counts, and a "." or ".." name takes no place among the 8', async ({ page }) => {
+  const repos = ['owner/.', 'owner/..', 'a/r1', 'a/r2', 'a/r3', 'a/r4', 'a/r5', 'a/r6', 'a/r7', 'a/r8'];
+  await open(page, config([{ id: 'st', type: 'stack', x: 0, y: 0, w: 6, h: 6,
+    options: { widgets: [{ id: 'c1', type: 'github-stars', options: { repos } }] } }]));
+  const box = page.locator('.w-github-stars');
+  await expect(box.locator('.gs-row')).toHaveCount(10);
+  await expect(box.locator('.gs-row').nth(0).locator('.gs-err')).toHaveText('Not a repository: use owner/name');
+  await expect(box.locator('.gs-row').nth(1).locator('.gs-err')).toHaveText('Not a repository: use owner/name');
+  // all eight real ones are read: none says there are too many
+  await expect(box.locator('.gs-row').nth(9).locator('.gs-count')).toHaveCount(1);
+  await expect(box.locator('.gs-err', { hasText: 'Over 8' })).toHaveCount(0);
+});

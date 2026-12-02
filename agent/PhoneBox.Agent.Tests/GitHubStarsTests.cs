@@ -202,7 +202,7 @@ public sealed class GitHubStarsTests : IDisposable
     {
         _answer = _ => new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent("{\"stargazers_count\": 5, \"pad\": \"" + new string('x', GitHubStars.MaxBytes) + "\"}"),
+            Content = new StringContent("{\"stargazers_count\": 5, \"private\": false, \"pad\": \"" + new string('x', GitHubStars.MaxBytes) + "\"}"),
         };
         var (stars, store) = Make(Widget("a/one"));
         await stars.PollAsync(CancellationToken.None);
@@ -212,7 +212,7 @@ public sealed class GitHubStarsTests : IDisposable
         // an answer just under it is read
         _answer = _ => new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent("{\"stargazers_count\": 5, \"pad\": \"" + new string('x', GitHubStars.MaxBytes - 64) + "\"}"),
+            Content = new StringContent("{\"stargazers_count\": 5, \"private\": false, \"pad\": \"" + new string('x', GitHubStars.MaxBytes - 64) + "\"}"),
         };
         _now += GitHubStars.Interval;
         await stars.PollAsync(CancellationToken.None);
@@ -228,7 +228,7 @@ public sealed class GitHubStarsTests : IDisposable
     [Fact]
     public async Task AnAnswerWithoutALengthIsCutOffAtTheLimitToo()
     {
-        var big = Encoding.UTF8.GetBytes("{\"stargazers_count\": 5, \"pad\": \"" + new string('x', GitHubStars.MaxBytes) + "\"}");
+        var big = Encoding.UTF8.GetBytes("{\"stargazers_count\": 5, \"private\": false, \"pad\": \"" + new string('x', GitHubStars.MaxBytes) + "\"}");
         _answer = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Unsized(big)) };
         var (stars, store) = Make(Widget("a/one"));
         await stars.PollAsync(CancellationToken.None);
@@ -325,6 +325,95 @@ public sealed class GitHubStarsTests : IDisposable
         }
         var text = File.ReadAllText(HistoryPath);
         Assert.Equal(GitHubStars.HistoryDays, System.Text.RegularExpressions.Regex.Matches(text, "\\d{4}-\\d{2}-\\d{2}").Count);
+    }
+
+    [Fact]
+    public async Task APrivateRepositoryReadThroughTheTokenIsNotFound()
+    {
+        _token = "gho_secret";
+        _answer = r => r.Headers.Authorization is null ? new HttpResponseMessage(HttpStatusCode.BadGateway)
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{ "stargazers_count": 3, "private": true }""") };
+        var (stars, store) = Make(Widget("me/secret"));
+        await stars.PollAsync(CancellationToken.None);
+        var repo = Assert.Single(stars.Snapshot(store.Get()));
+        Assert.Equal(("notFound", (int?)null), (repo.Error, repo.Stars));
+        Assert.False(File.Exists(HistoryPath)); // nothing of it is kept
+    }
+
+    /// <summary>A body that never comes: the read waits until it is cancelled.</summary>
+    private sealed class Stalled : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return 0;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task AStalledAnswerEndsAtTheDeadlineAndTheNextRepositoryIsRead()
+    {
+        _answer = r => r.RequestUri!.AbsolutePath.EndsWith("/slow")
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new Stalled()) }
+            : Stars(4);
+        var (stars, store) = Make(Widget("a/slow", "b/fast"));
+        stars.RequestDeadline = TimeSpan.FromMilliseconds(200);
+        var round = stars.PollAsync(CancellationToken.None);
+        Assert.Same(round, await Task.WhenAny(round, Task.Delay(TimeSpan.FromSeconds(10))));
+        await round;
+        var snap = stars.Snapshot(store.Get());
+        Assert.Equal("network", snap[0].Error);
+        Assert.Equal(4, snap[1].Stars);
+    }
+
+    [Fact]
+    public async Task ARepositoryTakenOffTheListDuringARoundIsNotAsked()
+    {
+        var (stars, store) = Make(Widget("a/one", "b/two"));
+        var answer = _answer;
+        _answer = r =>
+        {
+            if (r.RequestUri!.AbsolutePath.EndsWith("/one")) Assert.Null(store.Save(Config(Widget("a/one"))));
+            return answer(r);
+        };
+        await stars.PollAsync(CancellationToken.None);
+        Assert.Equal(["/repos/a/one"], AskedPaths);
+    }
+
+    [Fact]
+    public async Task AHistoryWithAWrongValueKeepsItsGoodCounts()
+    {
+        File.WriteAllText(HistoryPath, """{ "repos": { "ersinkoc/phonebox": { "2026-12-01": 90, "2026-11-30": "bad", "2026-11-29": null } } }""");
+        var (stars, store) = Make(Widget("ersinkoc/phonebox"));
+        await stars.PollAsync(CancellationToken.None);
+        Assert.Equal(10, stars.Snapshot(store.Get())[0].Today); // 100 now, 90 yesterday
+        File.WriteAllText(HistoryPath, "[1, 2, 3]");
+        var (again, _) = Make(Widget("ersinkoc/phonebox"));
+        await again.PollAsync(CancellationToken.None);
+        Assert.Null(again.Snapshot(store.Get())[0].Today);
+    }
+
+    [Fact]
+    public async Task OldCountsGoForEveryRepositoryEvenWithNoWidgetLeft()
+    {
+        File.WriteAllText(HistoryPath, """{ "repos": { "gone/repo": { "2026-11-01": 5, "2026-11-30": 6 }, "old/repo": { "2026-10-01": 1 } } }""");
+        var (stars, _) = Make("""{ "type": "clock", "x": 0, "y": 0, "w": 4, "h": 3 }""");
+        await stars.PollAsync(CancellationToken.None);
+        Assert.Empty(_asked);
+        var text = File.ReadAllText(HistoryPath);
+        Assert.DoesNotContain("2026-11-01", text);
+        Assert.DoesNotContain("old/repo", text);
+        Assert.Contains("2026-11-30", text);
     }
 
     [Fact]

@@ -912,15 +912,15 @@
     // each name (never a request). A name with "missing" is not found, one with "new" has no earlier count yet.
     if (path === '/api/github-stars') {
       const seen = new Set(), repos = [];
-      for (const pg of (await config()).pages || []) {
-        for (const w of pg.enabled === false ? [] : pg.widgets || []) {
-          if (w.type !== 'github-stars') continue;
-          for (const raw of w.options?.repos ?? ['ersinkoc/phonebox']) {
-            const name = String(raw).trim().replace(/^(https?:\/\/)?github\.com\//i, '').replace(/\/+$/, '').replace(/\.git$/i, '');
-            if (!/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\/[A-Za-z0-9._-]{1,100}$/.test(name) || seen.has(name.toLowerCase())) continue;
-            seen.add(name.toLowerCase());
-            repos.push(name);
-          }
+      // like GitHubStars.Wanted: widgets on enabled pages and in Smart Stacks, an array of names only, '.' and '..' refused
+      for (const w of shownWidgets(await config())) {
+        if (w.type !== 'github-stars' || !Array.isArray(w.options?.repos)) continue;
+        for (const raw of w.options.repos) {
+          const name = String(raw).trim().replace(/^(https?:\/\/)?github\.com\//i, '').replace(/\/+$/, '').replace(/\.git$/i, '');
+          if (!/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\/[A-Za-z0-9._-]{1,100}$/.test(name)) continue;
+          if (/\/\.\.?$/.test(name) || seen.has(name.toLowerCase())) continue;
+          seen.add(name.toLowerCase());
+          repos.push(name);
         }
       }
       const hash = (text) => [...text].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
