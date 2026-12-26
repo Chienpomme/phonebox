@@ -68,11 +68,28 @@ class FdCensusTest {
     @Test
     fun thePanelStreamBacksOffToThirtySecondsWhileItFails() {
         val max = MainActivity.PANEL_STREAM_RETRY_MAX_MS
-        val waits = (0..6).map { AgentStream.retryWait(false, null, it, 2000, max, 2000) }
+        val quick = MainActivity.PANEL_STREAM_QUICK_RETRIES
+        // a second each while a restarted agent may come back (#2441), then the back-off
+        assertEquals(List(quick) { 1000L }, (0 until quick).map { AgentStream.retryWait(false, null, it, 2000, max, 2000, quick) })
+        val waits = (0..6).map { AgentStream.retryWait(false, null, quick + it, 2000, max, 2000, quick) }
         assertEquals(listOf(2000L, 4000L, 8000L, 16000L, 30000L, 30000L, 30000L), waits)
         assertEquals(300L, AgentStream.retryWait(true, null, 5, 2000, max, 2000))   // after a connection that opened
         assertEquals(2000L, AgentStream.retryWait(false, 403, 5, 2000, max, 2000))  // the bridge switch is off
         // the defaults keep a fixed 2 s for the other streams
         assertEquals(2000L, AgentStream.retryWait(false, null, 6, 2000, 2000, 2000))
+    }
+
+    @Test
+    fun beforeAndroid10TheWatchLogsEarlierAndCloser() {
+        // #1291: Android 8 and 9 stop near 1024 descriptors, so the climb shows from 400 in steps of 100
+        val old = FdCensus.Watch.forSdk(26)
+        assertNull(old.check(mapOf("socket" to 399)))
+        assertEquals("400 (socket 400)", old.check(mapOf("socket" to 400)))
+        assertNull(old.check(mapOf("socket" to 499)))
+        assertEquals("500 (socket 500)", old.check(mapOf("socket" to 500)))
+        // Android 10 and later keep the old marks
+        val new = FdCensus.Watch.forSdk(29)
+        assertNull(new.check(mapOf("socket" to 999)))
+        assertEquals("1000 (socket 1000)", new.check(mapOf("socket" to 1000)))
     }
 }

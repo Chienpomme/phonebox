@@ -181,7 +181,7 @@ window.PhoneBoxLocaleData = Object.assign(pbNightMerge(window.PhoneBoxLocaleData
     "strings": {
       "s.night.torch": "야간 화면의 손전등",
       "s.night.torch.off": "끄기",
-      "s.night.torch.flash": "휴대폰 플래시 (없으면 흰 화면)",
+      "s.night.torch.flash": "핸드폰 플래시 (없으면 흰 화면)",
       "s.night.torch.screen": "흰 화면",
       "s.night.torchMin": "자동으로 끄기까지 (분)",
       "panel.torch": "손전등",
@@ -263,6 +263,17 @@ window.PhoneBoxLocaleData = Object.assign(pbNightMerge(window.PhoneBoxLocaleData
       "s.night.torchMin": "自動關閉時間（分鐘）",
       "panel.torch": "手電筒",
       "panel.torchOff": "輕觸以關閉手電筒"
+    }
+  },
+  "fa": {
+    "strings": {
+      "s.night.torch": "چراغ‌قوه روی صفحه شب",
+      "s.night.torch.off": "خاموش",
+      "s.night.torch.flash": "فلاش گوشی (صفحه سفید در صورت نبود فلاش)",
+      "s.night.torch.screen": "صفحه سفید",
+      "s.night.torchMin": "خاموش کردن خودکار پس از (دقیقه)",
+      "panel.torch": "چراغ‌قوه",
+      "panel.torchOff": "برای خاموش کردن چراغ‌قوه بزنید"
     }
   }
 }));

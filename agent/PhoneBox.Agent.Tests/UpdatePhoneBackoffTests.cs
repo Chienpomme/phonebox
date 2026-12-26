@@ -184,6 +184,59 @@ public class UpdatePhoneBackoffTests
         }
     }
 
+    /// <summary>
+    /// A phone connected over Wi-Fi ADB (#1213) has its address as its adb serial. Chosen as the phone to use, it is the
+    /// only one updated, and a USB phone also on adb is left alone; every install names its phone with -s.
+    /// </summary>
+    [Fact]
+    public async Task AWifiPhoneChosenAsThePhoneToUseIsTheOnlyOneUpdated()
+    {
+        using var rig = new Rig(deviceSerial: "192.168.1.20:41000");
+        rig.Plug("SERA", "192.168.1.20:41000");
+        await rig.Svc.CheckAsync();
+        await rig.Svc.ApplyAsync();
+        Assert.Equal(["192.168.1.20:41000"], rig.Installs());
+    }
+
+    /// <summary>
+    /// With "Phone to use" empty, only USB phones are updated: a phone adb reaches over the network, under its address or
+    /// the name adb found it by through mDNS, is left alone, also when its USB serial is ignored.
+    /// </summary>
+    [Fact]
+    public async Task WithNoPhoneChosenANetworkPhoneIsNotUpdated()
+    {
+        using var rig = new Rig();
+        rig.Plug("SERA", "192.168.1.20:41000", "adb-R58M12345-AbCdEf._adb-tls-connect._tcp");
+        await rig.Svc.CheckAsync();
+        await rig.Svc.ApplyAsync();
+        Assert.Equal(["SERA"], rig.Installs());
+    }
+
+    [Fact]
+    public async Task APhoneFoundByMdnsChosenAsThePhoneToUseIsUpdated()
+    {
+        const string mdns = "adb-R58M12345-AbCdEf._adb-tls-connect._tcp";
+        using var rig = new Rig(deviceSerial: mdns);
+        rig.Plug("SERA", "192.168.1.20:41000", mdns);
+        await rig.Svc.CheckAsync();
+        await rig.Svc.ApplyAsync();
+        Assert.Equal([mdns], rig.Installs());
+    }
+
+    /// <summary>
+    /// Wireless debugging picks a new port each time it is turned on, so the phone comes back under another serial. The
+    /// choice is an exact match: the updater then installs on no phone rather than on whichever other one adb lists.
+    /// </summary>
+    [Fact]
+    public async Task AStaleWifiChoiceUpdatesNoOtherPhone()
+    {
+        using var rig = new Rig(deviceSerial: "192.168.1.20:41000");
+        rig.Plug("SERA", "192.168.1.20:45555");
+        await rig.Svc.CheckAsync();
+        await rig.Svc.ApplyAsync();
+        Assert.Empty(rig.Installs());
+    }
+
     internal sealed class CaptureLog : ILogger<UpdateService>
     {
         public readonly List<string> Lines = [];
@@ -245,6 +298,97 @@ public class UpdatePhoneBackoffTests
         Assert.DoesNotContain("Install via USB", svc.Status().Error);
     }
 
+
+    /// <summary>A phone that has no PhoneBox app yet, as both "pm path" and "dumpsys package" would say.</summary>
+    private static Rig MissingPhone()
+    {
+        var rig = new Rig();
+        rig.Plug("SERA");
+        rig.MissingApp("SERA");
+        rig.Dumpsys("Unable to find package net.oxog.phonebox.deskpanel");
+        return rig;
+    }
+
+    [Fact]
+    public async Task InstallAppWithoutAPhoneMissingItSaysSoAndInstallsNothing()
+    {
+        using var rig = new Rig();
+        rig.Plug("SERA");
+        Assert.Equal("no connected phone is missing the app", await rig.Svc.InstallAppAsync());
+        Assert.Empty(rig.Installs());
+    }
+
+    [Fact]
+    public async Task InstallAppPutsTheDownloadedApkOnThePhone()
+    {
+        using var rig = MissingPhone();
+        Assert.Null(await rig.Svc.InstallAppAsync());
+        Assert.Equal(["SERA"], rig.Installs());
+        Assert.Contains(rig.Log.Lines, l => l.Contains("installed on SERA", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task InstallAppReportsAPhoneThatRefusesTheApk()
+    {
+        using var rig = MissingPhone();
+        rig.Refuse("SERA");
+
+        var error = await rig.Svc.InstallAppAsync();
+        Assert.NotNull(error);
+        Assert.Contains("installing on SERA failed", error);
+        Assert.Contains("INSTALL_FAILED_USER_RESTRICTED", error);
+    }
+
+    [Fact]
+    public async Task InstallAppSkipsAPhoneThatAlreadyHasTheAppForTheUserOnItsScreen()
+    {
+        // "pm path" (user 0 only) said missing, but "dumpsys" says the user on the screen (0 here) has it
+        using var rig = MissingPhone();
+        rig.Dumpsys("Package [net.oxog.phonebox.deskpanel] (x):\n  versionName=0.0.1\n  User 0: installed=true\n");
+
+        Assert.Null(await rig.Svc.InstallAppAsync());
+        Assert.Empty(rig.Installs());
+        Assert.Contains(rig.Log.Lines, l => l.Contains("already installed on SERA for Android user 0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ExtractAppFromADiskImageThatIsNotThereFailsWithoutLeavingItsFolderBehind()
+    {
+        var before = Directory.GetDirectories(Path.GetTempPath(), "phonebox-dmg-*").Length;
+        // macOS: hdiutil fails on the missing image, reported as "could not open the disk image"; elsewhere the
+        // mount command itself cannot start (no /usr/bin/hdiutil). Both throw, and neither leaves its folder behind.
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() =>
+            UpdateService.ExtractAppAsync(Path.Combine(Path.GetTempPath(), "no-such-image.dmg"),
+                Path.Combine(Path.GetTempPath(), "pb-extract-" + Guid.NewGuid().ToString("N")), CancellationToken.None));
+        if (OperatingSystem.IsMacOS()) Assert.Contains("could not open the disk image", ex.Message);
+        Assert.Equal(before, Directory.GetDirectories(Path.GetTempPath(), "phonebox-dmg-*").Length);
+    }
+
+    [Fact]
+    public async Task ExtractAppFromSomethingThatIsNotADiskImageFails()
+    {
+        // on macOS hdiutil refuses the file; elsewhere the mount command cannot even start. Either way it throws.
+        var image = Path.Combine(Path.GetTempPath(), "pb-fake-" + Guid.NewGuid().ToString("N") + ".dmg");
+        File.WriteAllText(image, "not a disk image");
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() =>
+                UpdateService.ExtractAppAsync(image, Path.Combine(Path.GetTempPath(), "pb-extract-" + Guid.NewGuid().ToString("N")),
+                    CancellationToken.None));
+        }
+        finally { File.Delete(image); }
+    }
+
+    [Fact]
+    public async Task ApplyingAnAgentUpdateFromABuildFolderNeverEntersTheBundleUpdate()
+    {
+        // not PhoneBox.app: there is no bundle, so the bundle update (and its disk image) is never reached
+        using var rig = new Rig();
+        await rig.Svc.CheckAsync();
+        await rig.Svc.ApplyAsync();
+        Assert.DoesNotContain(rig.Log.Lines, l => l.Contains("updating agent", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// An updater with a fake adb in a folder of its own: installs are listed in installs.txt (a retry without streaming
     /// is not listed again), the phone named in mode.txt refuses them as MIUI does with Install via USB off ("offline"
@@ -260,7 +404,8 @@ public class UpdatePhoneBackoffTests
         public readonly UpdateService Svc;
         public DateTime Now = T0;
 
-        public Rig()
+        /// <param name="deviceSerial">Settings › Phone connection › Phone to use, or null for every phone.</param>
+        public Rig(string? deviceSerial = null)
         {
             Directory.CreateDirectory(_dir);
             Refuse("none");
@@ -273,10 +418,13 @@ public class UpdatePhoneBackoffTests
                     @echo off
                     set /p MODE=<"%~dp0mode.txt"
                     set /p APP=<"%~dp0app.txt"
-                    if "%4"=="dumpsys" ( echo     versionName=%APP%& exit /b 0 )
+                    if "%4"=="dumpsys" (
+                      if exist "%~dp0dump.txt" ( type "%~dp0dump.txt"& exit /b 0 )
+                      echo     versionName=%APP%& exit /b 0
+                    )
                     if "%4"=="am" ( echo 0& exit /b 0 )
                     if not "%3"=="install" ( echo ok& exit /b 0 )
-                    if not "%7"=="--no-streaming" echo %2>>"%~dp0installs.txt"
+                    if not "%7"=="--no-streaming" >>"%~dp0installs.txt" echo %2
                     if "%MODE%"=="offline" ( echo error: device offline& exit /b 1 )
                     if "%MODE%"=="%2" (
                       echo adb: failed to install PhoneBox.apk: Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]
@@ -291,7 +439,7 @@ public class UpdatePhoneBackoffTests
                 File.WriteAllText(fakeAdb, string.Join("\n",
                     "#!/bin/sh",
                     "D=$(dirname \"$0\"); MODE=$(cat \"$D/mode.txt\"); APP=$(cat \"$D/app.txt\")",
-                    "if [ \"$4\" = dumpsys ]; then echo \"    versionName=$APP\"; exit 0; fi",
+                    "if [ \"$4\" = dumpsys ]; then if [ -f \"$D/dump.txt\" ]; then cat \"$D/dump.txt\"; else echo \"    versionName=$APP\"; fi; exit 0; fi",
                     "if [ \"$4\" = am ]; then echo 0; exit 0; fi",
                     "if [ \"$3\" != install ]; then echo ok; exit 0; fi",
                     "if [ \"$7\" != --no-streaming ]; then echo \"$2\" >> \"$D/installs.txt\"; fi",
@@ -301,7 +449,7 @@ public class UpdatePhoneBackoffTests
                 File.SetUnixFileMode(fakeAdb, (UnixFileMode)0b111_101_101);
             }
             var cfgPath = Path.Combine(_dir, "config.json");
-            File.WriteAllText(cfgPath, JsonSerializer.Serialize(new { adbPath = fakeAdb, updates = new { auto = false } }));
+            File.WriteAllText(cfgPath, JsonSerializer.Serialize(new { adbPath = fakeAdb, deviceSerial, updates = new { auto = false } }));
             var cfg = new ConfigStore(cfgPath);
             Adb = new AdbReverse(cfg, NullLogger<AdbReverse>.Instance);
 
@@ -335,6 +483,13 @@ public class UpdatePhoneBackoffTests
 
         /// <summary>The app version the phones report from now on (an update by hand, for instance).</summary>
         public void AppOnPhone(string version) => File.WriteAllText(Path.Combine(_dir, "app.txt"), version);
+
+        /// <summary>What "pm path" found missing, as the USB loop notes it: these phones don't have the app.</summary>
+        public void MissingApp(params string[] serials) =>
+            typeof(AdbReverse).GetField("_missingApp", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Adb, serials);
+
+        /// <summary>What "dumpsys package" answers from now on (default: the app is there, at app.txt's version).</summary>
+        public void Dumpsys(string text) => File.WriteAllText(Path.Combine(_dir, "dump.txt"), text);
 
         /// <summary>Sets adb's phone list the way its loop does, change event included.</summary>
         public void Plug(params string[] serials) =>

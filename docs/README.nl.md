@@ -26,6 +26,7 @@
   <a href="README.hi.md">हिन्दी</a> ·
   <a href="README.cs.md">Čeština</a> ·
   <a href="README.ar.md">العربية</a> ·
+  <a href="README.fa.md">فارسی</a> ·
   <a href="README.zh-Hant.md">中文（繁體）</a>
 </p>
 
@@ -35,7 +36,8 @@ Windows, Linux en macOS. Geen root, geen PhoneBox-account en geen clouddienst no
 
 <p align="center">
   <a href="https://ersinkoc.github.io/phonebox/"><b>Live demo proberen</b></a> ·
-  <a href="https://github.com/ersinkoc/phonebox/releases/latest"><b>Downloaden</b></a> ·
+  <a href="#windows-installer"><b>Downloaden voor Windows</b></a> ·
+  <a href="https://github.com/ersinkoc/phonebox/releases/latest"><b>Alle downloads</b></a> ·
   <a href="#snelstart"><b>Snelstart</b></a>
 </p>
 
@@ -50,7 +52,7 @@ Windows, Linux en macOS. Geen root, geen PhoneBox-account en geen clouddienst no
 <p align="center"><img src="hero-0.6.png" width="900" alt="PhoneBox op drie telefoons"><br>
 <sub>Voorbeeldindelingen met demogegevens.</sub></p>
 
-PhoneBox koppelt een schermvullende **Android-app** aan een lichte **desktop-agent**. Ontwerp je paneel in de visuele editor in je browser: **140+ widgets**, **30 sjablonen**, meerdere pagina's en een live voorbeeld.
+PhoneBox koppelt een schermvullende **Android-app** aan een lichte **desktop-agent**. Ontwerp je paneel in de visuele editor in je browser: **140+ widgets**, **31 sjablonen**, meerdere pagina's en een live voorbeeld.
 
 ## Wat je kunt doen
 
@@ -65,6 +67,24 @@ PhoneBox koppelt een schermvullende **Android-app** aan een lichte **desktop-age
 ## Snelstart
 
 ### 1. Desktop-agent installeren
+
+<a id="windows-installer"></a>
+
+#### Windows-installatieprogramma
+
+Voor **Windows 10/11 x64**, zonder terminal:
+
+1. Open de [nieuwste release](https://github.com/ersinkoc/phonebox/releases/latest) en download onder **Assets** `PhoneBox-<version>-win-x64-setup.exe`.
+2. Voer het uit. Beheerdersrechten zijn niet nodig. Laat aan het einde **Start PhoneBox now** aangevinkt.
+3. Dubbelklik op het PhoneBox-pictogram naast de klok om de instellingen te openen (standaard <http://127.0.0.1:8765>).
+
+> **Windows kan een waarschuwing tonen:** het installatieprogramma is nog niet ondertekend, dus SmartScreen kan waarschuwen. Heb je het van de releasepagina van deze repository gedownload, kies dan **Meer informatie → Toch uitvoeren** (*More info → Run anyway*). Als Smart App Control het blokkeert, is die keuze er niet: laat de beveiliging aan en lees de [installatiewaarschuwingen](SETUP.md#quick-start).
+
+Het installatieprogramma bevat geen adb, dat nodig is voor een **USB**-verbinding: voer `winget install Google.PlatformTools` uit in een terminal, of gebruik het installatiescript hieronder, dat aanbiedt het te installeren. **Wifi** werkt zonder adb.
+
+Het installatieprogramma installeert ook de telefoon-app niet: kies met de telefoon via USB aangesloten **Algemeen → Telefoon-app installeren** in de instellingen.
+
+#### Installatiescript
 
 **Windows 10/11 x64** (PowerShell):
 

@@ -703,7 +703,7 @@ window.PhoneBoxLocaleData = Object.assign(pbNightMerge(window.PhoneBoxLocaleData
     "strings": {
       "s.klipper.title": "Klipper 프린터",
       "s.klipper.enable": "Klipper 프린터 읽기 (Klipper 프린터 위젯용)",
-      "s.klipper.hint": "Snapmaker U1처럼 Moonraker와 함께 Klipper를 실행하는 프린터용입니다. 에이전트는 로컬 네트워크를 통해 각 프린터의 상태를 읽기만 하며, 위젯에 표시되는 동안에만 읽습니다. G-code를 보내지 않으므로 인쇄를 시작하거나 멈추거나 바꿀 수 없습니다. IP 주소(포트를 바꾸지 않았다면 7125)를 입력하고 테스트를 누르세요. API 키는 Moonraker가 요구할 때만 필요하며, 휴대폰으로 절대 전송되지 않습니다. docs/KLIPPER.md를 참고하세요.",
+      "s.klipper.hint": "Snapmaker U1처럼 Moonraker와 함께 Klipper를 실행하는 프린터용입니다. 에이전트는 로컬 네트워크를 통해 각 프린터의 상태를 읽기만 하며, 위젯에 표시되는 동안에만 읽습니다. G-code를 보내지 않으므로 인쇄를 시작하거나 멈추거나 바꿀 수 없습니다. IP 주소(포트를 바꾸지 않았다면 7125)를 입력하고 테스트를 누르세요. API 키는 Moonraker가 요구할 때만 필요하며, 핸드폰으로 절대 전송되지 않습니다. docs/KLIPPER.md를 참고하세요.",
       "s.klipper.add": "＋ 프린터 추가",
       "s.klipper.name": "이름",
       "s.klipper.host": "IP 주소",
@@ -1049,6 +1049,50 @@ window.PhoneBoxLocaleData = Object.assign(pbNightMerge(window.PhoneBoxLocaleData
       "Printer name (empty = all printers)": "印表機名稱（留空 = 全部印表機）",
       "Show the file name": "顯示檔案名稱",
       "Show the temperatures": "顯示溫度"
+    }
+  },
+  "fa": {
+    "strings": {
+      "s.klipper.title": "چاپگرهای Klipper",
+      "s.klipper.enable": "خواندن چاپگرهای Klipper (برای ویجت چاپگر Klipper)",
+      "s.klipper.hint": "برای چاپگرهایی که با Klipper و Moonraker کار می‌کنند، مانند Snapmaker U1. ایجنت فقط وضعیت چاپگر را از طریق شبکه محلی و فقط هنگام نمایش ویجت می‌خواند؛ هرگز G-code نمی‌فرستد، پس نمی‌تواند چاپی را شروع، متوقف یا تغییر دهد. نشانی IP (پورت ۷۱۲۵ مگر اینکه تغییرش داده باشید) را وارد کنید و آزمایش را بزنید. کلید API فقط در صورت درخواست Moonraker لازم است و هرگز به گوشی نمی‌رسد. ببینید docs/KLIPPER.md.",
+      "s.klipper.add": "＋ افزودن چاپگر",
+      "s.klipper.name": "نام",
+      "s.klipper.host": "نشانی IP",
+      "s.klipper.port": "پورت",
+      "s.klipper.key": "کلید API (اختیاری)",
+      "s.klipper.removeKey": "حذف کلید ذخیره‌شده",
+      "s.klipper.testOk": "متصل شد: Klipper در وضعیت {state}، Moonraker {version}.",
+      "w.klipper.turnOn": "چاپگرهای Klipper را در تنظیمات › عمومی روشن کنید",
+      "w.klipper.none": "چاپگری در تنظیمات › عمومی اضافه کنید",
+      "w.klipper.notFound": "چاپگری با این نام نیست",
+      "w.klipper.off": "خاموش",
+      "w.klipper.printing": "در حال چاپ",
+      "w.klipper.paused": "مکث‌شده",
+      "w.klipper.finished": "پایان‌یافته",
+      "w.klipper.cancelled": "لغوشده",
+      "w.klipper.failed": "خطا",
+      "w.klipper.idle": "بیکار",
+      "w.klipper.starting": "در حال شروع",
+      "w.klipper.left": "{dur} باقی‌مانده",
+      "w.klipper.done": "پایان در {time}",
+      "w.klipper.layer": "لایه {n}/{total}",
+      "w.klipper.nozzle": "نازل",
+      "w.klipper.bed": "بستر",
+      "w.klipper.chamber": "محفظه",
+      "w.klipper.stale": "به‌روزرسانی انجام نشد؛ آخرین به‌روزرسانی {age}",
+      "w.klipper.err.network": "دسترسی به چاپگر ممکن نشد. نشانی IP، پورت و روشن بودن آن را بررسی کنید.",
+      "w.klipper.err.auth": "Moonraker کلید API می‌خواهد. آن را در تنظیمات › عمومی › چاپگرهای Klipper وارد کنید.",
+      "w.klipper.err.notLocal": "این نشانی در شبکه محلی شما نیست. نشانی IP محلی چاپگر را وارد کنید.",
+      "w.klipper.err.notMoonraker": "پاسخی رسید، اما Moonraker نبود. پورت را بررسی کنید (پیش‌فرض ۷۱۲۵).",
+      "w.klipper.err.other": "چاپگر پاسخ مورد انتظار نداد. در تنظیمات «آزمایش» را بزنید."
+    },
+    "catalog": {
+      "Klipper printer": "چاپگر Klipper",
+      "Klipper printers on your network, such as the Snapmaker U1: progress, time left and finish time, layer, each tool head's filament and temperature. Set them up in Settings › General › Klipper printers (see docs/KLIPPER.md).": "چاپگرهای Klipper در شبکه شما، مانند Snapmaker U1: پیشرفت، زمان باقی‌مانده و پایان، لایه، فیلامنت و دمای هر سر چاپ. در تنظیمات › عمومی › چاپگرهای Klipper پیکربندی کنید (ببینید docs/KLIPPER.md).",
+      "Printer name (empty = all printers)": "نام چاپگر (خالی = همه چاپگرها)",
+      "Show the file name": "نمایش نام فایل",
+      "Show the temperatures": "نمایش دماها"
     }
   }
 }));

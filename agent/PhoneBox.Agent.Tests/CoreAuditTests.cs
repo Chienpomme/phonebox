@@ -21,7 +21,7 @@ public sealed class CoreAuditTests : IDisposable
         var s = new ConfigStore(path);
         var loaded = s.Version;                                                   // GET /api/settings -> X-Config-Version
         var page = JsonSerializer.Serialize(s.Get(), ConfigStore.WriteOpts);      // ... and its body
-        Assert.Null(s.Save(page, loaded));                                        // PUT /api/settings
+        Assert.Null(s.Save(page, loaded, out _, replaceUnreadable: true));        // PUT /api/settings (SettingsSave.Commit)
     }
 
     /// <summary>A hand edit breaks config.json while the agent runs: same dead end, and reloading the page does not help.</summary>
@@ -38,7 +38,7 @@ public sealed class CoreAuditTests : IDisposable
         {
             var loaded = s.Version;
             var page = JsonSerializer.Serialize(s.Get(), ConfigStore.WriteOpts);
-            Assert.Null(s.Save(page, loaded));
+            Assert.Null(s.Save(page, loaded, out _, replaceUnreadable: true));
         }
     }
 
@@ -86,7 +86,11 @@ public sealed class CoreAuditTests : IDisposable
     {
         var cfgPath = Path.Combine(_dir, $"config-{pmPathFailsLikeAndroid}.json");
         File.WriteAllText(cfgPath, JsonSerializer.Serialize(new { adbPath = FakeAdb(pmPathFailsLikeAndroid), display = new { homeScreen = false, keepAwake = false } }));
-        var adb = new AdbReverse(new ConfigStore(cfgPath), NullLogger<AdbReverse>.Instance);
+        var adb = new AdbReverse(new ConfigStore(cfgPath), NullLogger<AdbReverse>.Instance)
+        {
+            // fake adb script has no TCP server; never reach the host's real adb on 5037
+            UseTrackDevices = false,
+        };
         using var cts = new CancellationTokenSource();
         await adb.StartAsync(cts.Token);
         try

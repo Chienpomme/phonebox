@@ -13,6 +13,159 @@ async function layout(page, widgets, extra = {}) {
 }
 const widget = (type, options = {}) => ({ id: 'test', type, x: 0, y: 0, w: 12, h: 6, options });
 
+for (const [width, height] of [[2, 1], [2, 2], [6, 2]]) {
+  test(`the RAM tile shows usage and capacity once at ${width} by ${height}`, async ({ page }) => {
+    await layout(page, [{ ...widget('stat', { metric: 'ram' }), w: width, h: height }]);
+    const ram = page.locator('.w-stat');
+    await expect(ram.locator('.t-label')).toHaveText('RAM');
+    await expect(ram.locator('.t-val')).toHaveText(/^\d+%$/);
+    await expect(ram.locator('.t-sub')).toHaveText(/^\d+(\.\d+)? \/ \d+ GB$/);
+    await expect(ram.locator('.t-sub')).toBeVisible();
+    expect(await ram.locator('.t-sub').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(ram.locator('.t-sub')).toBeInViewport({ ratio: 1 });
+    await expect(ram.locator('canvas')).toBeVisible();
+  });
+}
+
+test('the RAM tile handles missing readings and keeps zero as a valid usage', async ({ page }) => {
+  await layout(page, [widget('stat', { metric: 'ram' })]);
+  const readings = await page.evaluate(async () => {
+    const { D } = await import('/panel/main.js');
+    const { W } = await import('/panel/registry.js');
+    const tile = document.createElement('div');
+    const ram = W.stat.create(tile, { o: { metric: 'ram' } });
+    return [{}, { ramUsedGb: 12, ramTotalGb: 0 }, { ramUsedGb: 0, ramTotalGb: 32 }, { ramUsedGb: 15.6, ramTotalGb: 31 }]
+      .map(pc => {
+        D.state = { pc };
+        ram.update();
+        return [tile.querySelector('.t-val').textContent, tile.querySelector('.t-sub').textContent.trim()];
+      });
+  });
+  expect(readings).toEqual([['—%', ''], ['—%', ''], ['0%', '0 / 32 GB'], ['50%', '15.6 / 31 GB']]);
+});
+
+test('double-clicking a CPU widget opens live CPU hardware details', async ({ page }) => {
+  await layout(page, [widget('stat', { metric: 'cpu' })]);
+  await page.evaluate(async () => {
+    const { D } = await import('/panel/main.js');
+    D.state = { pc: {
+      cpuName: 'Intel Core i9-10900K', cpu: 27, cpuTemp: 69, cpuPower: 97,
+      cpuCoresPower: 91.6, cpuCoreVoltage: 1.343, cpuCoreMaxLoad: 56.3,
+      cpuCores: [{ number: 1, temperature: 59, clockMhz: 4894.7, load: 25 }],
+    } };
+  });
+  await page.locator('.w-stat').dblclick();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Intel Core i9-10900K');
+  await expect(dialog).toContainText('91.6 W');
+  await expect(dialog).toContainText('1.343 V');
+  await expect(dialog).toContainText('56%');
+  await expect(dialog).toContainText('4.89 GHz');
+  await expect(dialog).not.toContainText('Unavailable');
+
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('phonebox-state', { detail: { pc: { cpuName: 'Intel Core i9-10900K', cpuTemp: 72, cpuPower: 100 } } })));
+  await expect(dialog).toContainText('72°C');
+});
+
+test('GPU details fits complete readings and whole meters as the card grows', async ({ page }) => {
+  await layout(page, [
+    { ...widget('gpu'), w: 3, h: 2 },
+    { ...widget('gpu'), id: 'default', x: 3, w: 4, h: 4 },
+    { ...widget('gpu'), id: 'large', x: 7, w: 5, h: 6 },
+  ]);
+  const cards = page.locator('#pager .w-gpu');
+  await expect(cards.first().locator('.s-name')).toHaveText('GeForce RTX 4080');
+  await page.evaluate(async () => {
+    const { D, emit } = await import('/panel/main.js');
+    const gpu = { ...D.state.pc.gpus[0], util: 100, temp: 62, hotSpot: 79, memTemp: 72, power: 186 };
+    const real = window.fetch;
+    window.fetch = async (...args) => {
+      const r = await real(...args);
+      if (!String(args[0]).includes('/api/state')) return r;
+      const state = await r.json();
+      state.pc.gpus = [gpu];
+      return Response.json(state);
+    };
+    D.state.pc.gpus = [gpu];
+    emit('state');
+  });
+  const [small, normal, large] = await cards.all();
+  await expect(small.locator('.gd-big b')).toHaveText('100');
+  await expect(small.locator('.gd-temp:visible')).toHaveText('62°C · 186 W');
+  await expect(small.locator('.meter:visible')).toHaveCount(1);
+  await expect(small.locator('.track').first()).toBeInViewport({ ratio: 1 });
+  await expect(large.locator('.gd-temp:visible span')).toHaveText(['62°C', 'hot spot 79°', 'memory 72°']);
+  await expect(large.locator('.gd-chips')).toBeVisible();
+  for (const card of [small, normal, large]) {
+    expect(await card.locator('.gd-big').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const meters = await card.locator('.gd-rows').boundingBox();
+    const track = await card.locator('.meter:visible .track').last().boundingBox();
+    expect(track.y + track.height).toBeLessThanOrEqual(meters.y + meters.height + 1);
+  }
+});
+
+test('compact GPU details keeps watts alongside a secondary temperature without clipping the memory bar', async ({ page }) => {
+  await layout(page, [{ ...widget('gpu'), w: 3, h: 2 }]);
+  const card = page.locator('#pager .w-gpu');
+  await expect(card.locator('.meter').first()).toBeVisible();
+  const readings = await card.evaluate(async el => {
+    const { D, emit } = await import('/panel/main.js');
+    const gpu = { ...D.state.pc.gpus[0], util: 100, temp: null, power: 186 };
+    // Read each layout before the demo's next state poll.
+    return [[185, 106, 78, null], [158, 92, 78, null], [145, 92, null, 72], [145, 92, null, null]].map(([w, h, hotSpot, memTemp]) => {
+      el.style.width = w + 'px';
+      el.style.height = h + 'px';
+      D.state.pc.gpus = [{ ...gpu, hotSpot, memTemp }];
+      emit('state');
+      const summary = el.querySelector('.gd-temp.gd-compact');
+      const rows = el.querySelector('.gd-rows');
+      return { text: summary.innerText.replace(/\s+/g, ' '),
+        fits: summary.scrollWidth <= summary.clientWidth && rows.scrollHeight <= rows.clientHeight + 1 };
+    });
+  });
+  expect(readings).toEqual([
+    { text: 'hot spot 78° 186 W', fits: true },
+    { text: 'hot spot 78° 186 W', fits: true },
+    { text: 'memory 72° 186 W', fits: true },
+    { text: '186 W', fits: true },
+  ]);
+});
+
+test('the memory widget selects one GPU VRAM while keeping RAM, swap and disks visible', async ({ page }) => {
+  await page.goto('/panel/style.css');
+  await page.evaluate(() => {
+    localStorage.clear();
+    const widget = (type) => ({ id: type, type, x: 0, y: 0, w: 12, h: 6, options: {} });
+    localStorage.setItem('pb-demo-config', JSON.stringify({ night: { enabled: false }, pages: [
+      { id: 'system', title: 'System', enabled: true, widgets: [widget('meters')] },
+      { id: 'processes', title: 'Processes', enabled: true, widgets: [widget('processes')] },
+    ], shortcuts: [] }));
+  });
+  await page.goto('/panel/');
+  await expect(page.locator('.w-meters')).toBeVisible();
+  const box = page.locator('.w-meters');
+  await expect(box).toContainText('RAM');
+  await expect(box).toContainText('SWAP');
+  await expect(box).toContainText('VRAM');
+  await expect(box).toContainText('C:');
+  await expect(box).toContainText('E:');
+  const gpuPicker = box.getByRole('combobox', { name: 'GPU memory card' });
+  await expect(gpuPicker).toBeVisible();
+  await expect(gpuPicker.locator('option')).toHaveCount(2);
+  await expect(box.locator('.meters > .meter')).toHaveCount(3);
+  await expect(box.locator('.meters > .meter').nth(2)).toContainText('5.8 / 16 GB');
+  const initialPage = await page.evaluate(async () => (await import('/panel/main.js')).curPage);
+  await gpuPicker.selectOption('1');
+  await expect(box.locator('.meters > .meter').nth(2)).toContainText('0.3 / 32 GB');
+  await expect(box).toContainText('Radeon Graphics');
+  await expect.poll(() => page.evaluate(async () => (await import('/panel/main.js')).curPage)).toBe(initialPage);
+  await expect(box).toContainText('C:');
+  await expect(box).toContainText('E:');
+  await expect(box).toContainText('RAM');
+  await expect(box).toContainText('SWAP');
+});
+
 test('fixture initialization preserves its layout when default bootstrap completion is delayed', async ({ page }) => {
   const { gatedLayout } = require('./layout-ordering');
   expect(await gatedLayout(page, layout)).toEqual(['test']);
@@ -72,6 +225,7 @@ test('a timer in a stack rings when another page is active', async ({ page }) =>
   await expect(page.locator('#dots i')).toHaveCount(3);
   await page.locator('.w-stack .w-timer').getByRole('button', { name: '1m' }).click();
   await page.keyboard.press('ArrowRight');
+  await expect(page.locator('#dots i').nth(1)).toHaveClass('on');
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('#dots i').nth(2)).toHaveClass('on');
   const later = await page.evaluate(() => Date.now() + 62_000);
@@ -155,9 +309,9 @@ test('stack editor changes child options, enabled state and ordering', async ({ 
 
 test('two counters in a stack keep separate values after reload', async ({ page }) => {
   await layout(page, [widget('stack', { widgets: [{ type: 'counter' }, { type: 'counter' }] })]);
-  await page.locator('.stack-item.active').getByRole('button', { name: '+', exact: true }).click();
+  await page.locator('.stack-item.active').getByRole('button', { name: 'Counter +1', exact: true }).click();
   await page.locator('.stack-dot').nth(1).click();
-  await page.locator('.stack-item.active').getByRole('button', { name: '+', exact: true }).click({ clickCount: 2 });
+  await page.locator('.stack-item.active').getByRole('button', { name: 'Counter +1', exact: true }).click({ clickCount: 2 });
   await page.reload();
   await expect(page.locator('.stack-item.active .ct-n')).toHaveText('1');
   await page.locator('.stack-dot').nth(1).click();
@@ -345,7 +499,8 @@ test('multi option preserves saved unlisted quota provider IDs when toggling cho
   await layout(page, [widget('quotas', { providers: ['claude', 'alibaba'] })]);
   await page.goto('/settings/');
   await page.locator('#canvas [title="AI quotas"]').click();
-  const codexCheckbox = page.locator('#inspector label.check', { hasText: 'Codex' }).locator('input[type="checkbox"]');
+  // the provider choice itself, not "Show Codex's latest local session" (#1247)
+  const codexCheckbox = page.locator('#inspector label.check', { hasText: /^\s*Codex\s*$/ }).locator('input[type="checkbox"]');
   await expect(codexCheckbox).toBeVisible();
   await codexCheckbox.check();
   await page.locator('#save').click();
@@ -525,7 +680,7 @@ test('a forecast whose last days are null shows only the days it has', async ({ 
 // A tall forecast stacks its days (or hours) as rows: the day, icon, temperature and rain columns line up from row to
 // row whatever the text widths of each row, in both writing directions, and "Weather unavailable" keeps the full width.
 for (const [mode, rainy] of [['daily', true], ['hourly', true], ['daily', false]]) {
-  for (const language of ['en', 'ar']) {
+  for (const language of ['en', 'ar', 'fa']) {
     test(`a tall forecast keeps its columns in line: ${mode}, ${rainy ? 'mixed rain' : 'no rain'}, ${language}`, async ({ page }) => {
       const now = new Date();
       const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -545,7 +700,8 @@ for (const [mode, rainy] of [['daily', true], ['hourly', true], ['daily', false]
       const fc = page.locator('.fc');
       await expect(fc).toHaveClass(/\bvert\b/);
       await expect(page.locator('.fc-i').nth(3)).toBeAttached();
-      if (language === 'ar') await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+      const isRtl = language === 'ar' || language === 'fa';
+      if (isRtl) await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
 
       // Measure the cells, not the rows. The inline direction comes from .fc: .fc-v is always left to right.
       const m = await fc.evaluate((el) => ({
@@ -557,7 +713,7 @@ for (const [mode, rainy] of [['daily', true], ['hourly', true], ['daily', false]
       const start = (b) => (m.rtl ? -b.right : b.left), end = (b) => (m.rtl ? -b.left : b.right);
       const spread = (xs) => Math.max(...xs) - Math.min(...xs);
       const wet = m.rows.filter((cells) => cells[3]?.text);
-      expect(m.rtl).toBe(language === 'ar');
+      expect(m.rtl).toBe(isRtl);
       expect(m.rows.length).toBeGreaterThanOrEqual(4);
       expect(m.rows.map((cells) => cells.length)).toEqual(m.rows.map(() => 4));
       expect(wet.length > 0 && wet.length < m.rows.length).toBe(rainy);
@@ -586,7 +742,7 @@ for (const [mode, rainy] of [['daily', true], ['hourly', true], ['daily', false]
         const main = await import('./main.js');
         await main.loadConfig();
       });
-      await expect(page.locator('.fc > .empty')).toHaveText(language === 'ar' ? 'الطقس غير متاح' : 'Weather unavailable');
+      await expect(page.locator('.fc > .empty')).toHaveText(language === 'ar' ? 'الطقس غير متاح' : language === 'fa' ? 'آب‌وهوا در دسترس نیست' : 'Weather unavailable');
       await expect(fc).toHaveClass(/\bvert\b/);
       const [outer, inner] = await page.evaluate(() => ['.fc', '.fc > .empty'].map((s) => document.querySelector(s).getBoundingClientRect().width));
       expect(Math.abs(outer - inner), 'unavailable message width').toBeLessThanOrEqual(1);
@@ -643,6 +799,30 @@ test('the weather is fetched only while a widget needs it', async ({ page }) => 
 
   await layout(page, [widget('weather')]);
   await expect.poll(() => asked.length).toBeGreaterThan(0);
+});
+
+test('phone weather follows travel without replacing the saved city or persisting fixes', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.place = { city: 'Current location', lat: 51.5, lon: -0.1 };
+    window.Android = { weatherLocation: () => JSON.stringify(window.place) };
+  });
+  const queries = [];
+  await page.route('https://api.open-meteo.com/**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    queries.push([params.get('latitude'), params.get('longitude')]);
+    return route.fulfill({ json: { current: { temperature_2m: 20, weather_code: 0 }, latitude: 51.5 } });
+  });
+  await layout(page, [widget('weather')], { weather: { city: 'Home', lat: 40, lon: 10, unit: 'celsius' } });
+  await expect.poll(() => queries.at(-1)).toEqual(['51.5', '-0.1']);
+  await page.evaluate(() => {
+    window.place = { city: 'Current location', lat: 48.9, lon: 2.4 };
+    return window.onWeatherLocation();
+  });
+  expect(queries.at(-1)).toEqual(['48.9', '2.4']);
+  expect(await page.evaluate(() => localStorage.getItem('wx'))).toBeNull();
+  await page.evaluate(() => { window.place = null; return window.onWeatherLocation(); });
+  expect(queries.at(-1)).toEqual(['40', '10']);
+  await expect(page.locator('.w-weather')).toContainText('Home');
 });
 
 // the direct fetch and the agent's proxy fallback both failing is a different path from a JSON error body:
@@ -1065,9 +1245,9 @@ test('a gesture is judged on all the fingers together, and the fingers left down
 });
 
 // "Haptic feedback" sets how strong the vibrations are, "Tick while scrolling" turns the scroll ticks on (off by default). The
-// gestures vibrate only for a Mac, and everything goes through the panel's buzz(): night mode and the display's vibration
-// switch silence it.
-for (const { options, os = 'macos', extra, click, gesture, scroll } of [
+// gestures vibrate only where the agent says they work (or, from an agent that doesn't say, for a Mac), and everything goes
+// through the panel's buzz(): night mode and the display's vibration switch silence it.
+for (const { options, os = 'macos', gestures, extra, click, gesture, scroll } of [
   { options: {}, click: '0,14', gesture: '0,20,45,20', scroll: null },
   { options: { scrollHaptics: true }, click: '0,14', gesture: '0,20,45,20', scroll: '0,8' },
   { options: { haptics: 'strong', scrollHaptics: true }, click: '0,25', gesture: '0,36,45,36', scroll: '0,14' },
@@ -1075,20 +1255,24 @@ for (const { options, os = 'macos', extra, click, gesture, scroll } of [
   { options: { haptics: 'off', scrollHaptics: true }, click: null, gesture: null, scroll: null },
   { options: { scrollHaptics: true }, os: 'windows', click: '0,14', gesture: null, scroll: '0,8' },
   { options: { scrollHaptics: true }, os: 'linux', click: '0,14', gesture: null, scroll: '0,8' },
+  { options: { scrollHaptics: true }, os: 'linux', gestures: true, click: '0,14', gesture: '0,20,45,20', scroll: '0,8' },
+  { options: { scrollHaptics: true }, os: 'linux', gestures: false, click: '0,14', gesture: null, scroll: '0,8' },
+  { options: { scrollHaptics: true }, os: 'macos', gestures: false, click: '0,14', gesture: null, scroll: '0,8' },
   { options: { scrollHaptics: true }, extra: { display: { vibrate: false } }, click: null, gesture: null, scroll: null },
 ]) {
-  test(`the Trackpad widget vibrates for a click, a gesture and a scroll as set: ${JSON.stringify(options)} on ${os}${extra ? ' with vibration off' : ''}`, async ({ browser, baseURL }) => {
+  test(`the Trackpad widget vibrates for a click, a gesture and a scroll as set: ${JSON.stringify(options)} on ${os}${gestures === undefined ? '' : ` (gestures: ${gestures})`}${extra ? ' with vibration off' : ''}`, async ({ browser, baseURL }) => {
     const ctx = await browser.newContext({ baseURL, viewport: { width: 780, height: 360 } });
-    await ctx.addInitScript((os) => {
+    await ctx.addInitScript(({ os, gestures }) => {
       window.__phoneboxKey = 'pb-key-test';
       window.__demoOs = os;
+      if (gestures !== undefined) window.__demoGestures = gestures;
       window.__feel = [];
       window.Android = {
         battery: () => '{}', version: () => 'test', haptic() { window.__feel.push('tick'); }, buzz(key, p) { window.__feel.push(p); },
         setBrightness() {}, setVolumeKeys() {}, is24Hour: () => true, transport: () => 'usb', pcs: () => '[]',
         trackpad() {},
       };
-    }, os);
+    }, { os, gestures });
     const page = await ctx.newPage();
     await layout(page, [widget('trackpad', { control: true, scrollBar: 'none', ...options })], extra);
     const feel = async (act) => {
@@ -1213,6 +1397,69 @@ test('the Trackpad widget supports double-tap and drag when doubleTapDrag is ena
   expect(errors).toEqual([]);
   await ctx.close();
 });
+
+for (const natural of [false, true]) {
+  test(`the Trackpad widget sends two-finger scrolling in the fingers' own direction, without coasting, when the computer plays it on a touchpad (natural scrolling ${natural ? 'on' : 'off'})`, async ({ browser, baseURL }) => {
+    const ctx = await browser.newContext({ baseURL, viewport: { width: 780, height: 360 } });
+    await ctx.addInitScript(() => {
+      window.__phoneboxKey = 'pb-key-test';
+      window.__demoOs = 'linux';
+      window.__demoTouchpadScroll = true;
+      window.__tpEvents = [];
+      window.Android = {
+        battery: () => '{}', version: () => 'test', haptic() {}, buzz() {}, setBrightness() {}, setVolumeKeys() {}, is24Hour: () => true,
+        transport: () => 'usb', pcs: () => '[]',
+        trackpad: (key, type, dx, dy, delta) => { if (key === 'pb-key-test') window.__tpEvents.push({ type, dx, dy, delta }); },
+      };
+    });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await layout(page, [widget('trackpad', { control: true, scrollBar: 'none', naturalScroll: natural })]);
+    // the panel has applied the state that offers touchpad scrolling
+    await expect.poll(() => page.evaluate(async () => (await import('/panel/main.js')).D.state?.touchpadScroll)).toBe(true);
+    const play = (steps) => page.evaluate(async (steps) => {
+      const pad = document.querySelector('.deck-trackpad');
+      for (const [type, id, x, y] of steps) {
+        if (type === 'wait') { await new Promise((r) => setTimeout(r, id)); continue; }
+        pad.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      }
+    }, steps);
+    const events = () => page.evaluate(() => window.__tpEvents.splice(0));
+    await events();
+    // a fast flick down: the touchpad gets the fingers as they land, then their movement
+    await play([
+      ['pointerdown', 1, 220, 100], ['pointerdown', 2, 280, 100],
+      ['pointermove', 1, 220, 140], ['pointermove', 2, 280, 140], ['wait', 16],
+      ['pointermove', 1, 220, 190], ['pointermove', 2, 280, 190], ['wait', 16],
+      ['pointermove', 1, 220, 240], ['pointermove', 2, 280, 240],
+      ['pointerup', 1, 220, 240], ['pointerup', 2, 280, 240],
+    ]);
+    const sent = await events();
+    expect(sent[0]).toEqual({ type: 'fingerscroll', dx: 0, dy: 0, delta: 0 });
+    expect(sent.every((e) => e.type === 'fingerscroll')).toBe(true);
+    // fingers moving down: the same direction whatever the widget's natural scrolling (the computer's setting decides)
+    const dy = sent.reduce((sum, e) => sum + e.dy, 0);
+    expect(dy).toBeLessThan(0);
+    await page.waitForTimeout(250);
+    expect(await events()).toEqual([]); // no coasting from the phone
+    // sideways: fingers moving right send a positive dx
+    await play([
+      ['pointerdown', 3, 200, 150], ['pointerdown', 4, 200, 210],
+      ['pointermove', 3, 260, 150], ['pointermove', 4, 260, 210], ['wait', 16],
+      ['pointermove', 3, 320, 150], ['pointermove', 4, 320, 210],
+      ['pointerup', 3, 320, 150], ['pointerup', 4, 320, 210],
+    ]);
+    const side = await events();
+    expect(side[0]).toEqual({ type: 'fingerscroll', dx: 0, dy: 0, delta: 0 });
+    expect(side.every((e) => e.type === 'fingerscroll')).toBe(true);
+    expect(side.reduce((sum, e) => sum + e.dx, 0)).toBeGreaterThan(0);
+    await page.waitForTimeout(250);
+    expect(await events()).toEqual([]);
+    expect(errors).toEqual([]);
+    await ctx.close();
+  });
+}
 
 test('the Trackpad widget does not drift the cursor during staggered 2-finger scrolling and coasts with inertia after a flick', async ({ browser, baseURL }) => {
   const ctx = await browser.newContext({ baseURL, viewport: { width: 780, height: 360 } });

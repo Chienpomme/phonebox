@@ -1,4 +1,4 @@
-import { $, I18n, LOCALE, PREVIEW, alarmWake, bridge, buzz, cfg, chime, clockPeriod, fmtClock, fmtDur, fmtTime, h, en, haptic, icon, idle, labelled, pad, r1, rich, store, t, tick, toast, tp } from '../main.js';
+import { $, dayTime, dayToday, I18n, LOCALE, PREVIEW, alarmWake, api, bridge, buildLayout, buzz, cfg, cfgVersion, chime, clockPeriod, configMark, configReadSince, eInk, fmtClock, fmtDur, fmtTime, h, en, haptic, icon, idle, labelled, loadConfig, localWriteStored, pad, r1, rich, store, t, tick, toast, tp, clockNow, wallNow } from '../main.js';
 import { W } from '../registry.js';
 import { dialEl, lines } from './helpers.js';
 const tr = (...args) => t(...args); // some widgets below name a local `t` (a timer element), which hides the translator
@@ -18,13 +18,13 @@ W.analog = {
     box.innerHTML = `<svg viewBox="0 0 100 100" class="analog"><circle class="face" cx="50" cy="50" r="48.5"/>${ticks}${nums}` +
       '<line class="hh" x1="50" y1="53" x2="50" y2="27"/><line class="mh" x1="50" y1="55" x2="50" y2="12"/>' +
       (showSec ? '<line class="sh" x1="50" y1="60" x2="50" y2="8"/>' : '') + '<circle class="hub" cx="50" cy="50" r="2.4"/></svg>';
-    if (o.label) box.append(h('div', 'an-l', o.label));
+    if (o.label) { box.append(h('div', 'an-l', o.label)); box.classList.add('an-labelled'); }
     const [hh, mh, sh] = ['.hh', '.mh', '.sh'].map((s) => box.querySelector(s));
     return {
       update() {
         let H, M, S;
-        if (fmt) { const p = Object.fromEntries(fmt.formatToParts(new Date()).map((x) => [x.type, +x.value])); [H, M, S] = [p.hour, p.minute, p.second]; }
-        else { const d = new Date(); [H, M, S] = [d.getHours(), d.getMinutes(), d.getSeconds()]; }
+        if (fmt) { const p = Object.fromEntries(fmt.formatToParts(new Date(clockNow())).map((x) => [x.type, +x.value])); [H, M, S] = [p.hour, p.minute, p.second]; }
+        else { const d = wallNow(); [H, M, S] = [d.getHours(), d.getMinutes(), d.getSeconds()]; }
         hh.setAttribute('transform', `rotate(${(H % 12) * 30 + M * 0.5} 50 50)`);
         mh.setAttribute('transform', `rotate(${M * 6 + S * 0.1} 50 50)`);
         sh?.setAttribute('transform', `rotate(${S * 6} 50 50)`);
@@ -59,7 +59,7 @@ W.progress = {
     let shown;
     return {
       update() {
-        const now = new Date();
+        const now = wallNow();
         const firstDay = weekStartDay();
         const key = Math.floor(now.getTime() / 60_000) + '/' + firstDay;
         if (key === shown) return;
@@ -87,13 +87,30 @@ W.stopwatch = {
     const a = labelled(h('button', 'pb main', icon('play')), tr('w.a.start')), b = labelled(h('button', 'pb', icon('rotate-ccw')), tr('w.a.restart'));
     box.append(h('div', 'timer-layout', h('div', 'w-title', en('Stopwatch')), t, h('div', 'pomo-btns', b, a), laps));
     const elapsed = () => st.acc + (st.start ? Date.now() - st.start : 0);
-    const fmtSw = (ms) => { const s = Math.floor(ms / 1000); const hh = Math.floor(s / 3600); return (hh ? hh + ':' + pad(Math.floor((s % 3600) / 60)) : Math.floor(s / 60)) + ':' + pad(s % 60) + '.' + Math.floor((ms % 1000) / 100); };
+    const fmtSw = (ms) => { const s = Math.floor(ms / 1000); const hh = Math.floor(s / 3600); return (hh ? hh + ':' + pad(Math.floor((s % 3600) / 60)) : Math.floor(s / 60)) + ':' + pad(s % 60) + '.' + (eInk ? Math.floor((ms % 1000) / 100) : pad(Math.floor((ms % 1000) / 10))); }; // e-ink redraws every few seconds: tenths there
     const renderLaps = () => laps.replaceChildren(...st.laps.slice(-6).reverse().map((l, i, arr) => h('div', 'sw-lap', h('span', null, '#' + (st.laps.length - i)), h('span', null, fmtSw(l)))));
     const paint = () => { a.replaceChildren(icon(st.start ? 'pause' : 'play')); b.replaceChildren(icon(st.start ? 'flag' : 'rotate-ccw')); labelled(a, tr(st.start ? 'w.a.pause' : 'w.a.start')); labelled(b, tr(st.start ? 'w.a.lap' : 'w.a.restart')); box.classList.toggle('run', !!st.start); };
-    a.addEventListener('click', () => { haptic(); if (st.start) { st.acc = elapsed(); st.start = null; } else st.start = Date.now(); save(); paint(); });
-    b.addEventListener('click', () => { haptic(); if (st.start) st.laps.push(elapsed()); else st = { start: null, acc: 0, laps: [] }; save(); paint(); renderLaps(); });
+    const draw = () => { t.textContent = fmtSw(elapsed()); };
+    a.addEventListener('click', () => { haptic(); if (st.start) { st.acc = elapsed(); st.start = null; } else st.start = Date.now(); save(); paint(); draw(); });
+    b.addEventListener('click', () => { haptic(); if (st.start) st.laps.push(elapsed()); else st = { start: null, acc: 0, laps: [] }; save(); paint(); renderLaps(); draw(); });
     paint(); renderLaps();
-    return { update() { t.textContent = fmtSw(elapsed()); } };
+    // the panel's fast tick comes every 250 ms, which shows the hundredths jumping; while running, each animation frame
+    // redraws them too. The frames stop shortly after the ticks do (night screen, idle panel, another page shown) and
+    // never run on e-ink, which redraws every few seconds on purpose.
+    let until = 0, frame = 0;
+    const run = () => {
+      frame = 0;
+      if (!st.start || eInk || !box.isConnected || performance.now() > until) return;
+      draw();
+      frame = requestAnimationFrame(run);
+    };
+    return {
+      update() {
+        draw();
+        until = performance.now() + 400;
+        if (st.start && !eInk && !frame) frame = requestAnimationFrame(run);
+      },
+    };
   },
 };
 
@@ -207,14 +224,19 @@ W.counter = {
   needs: ['tick'],
   create(box, { o, page, w }) {
     const key = `ct:${page.id}/${w.id}`;
-    let st = store.get(key, null) || { n: 0, day: new Date().toDateString() };
+    let st = store.get(key, null) || { n: 0, day: dayToday() };
     const step = Number(o.step) || 1;
-    const num = h('div', 'ct-n'), minus = h('button', 'pb', '−'), plus = h('button', 'pb main', '+'), reset = h('button', 'mini-btn', tp('Reset'));
+    const num = h('div', 'ct-n'), minus = labelled(h('button', 'pb', '−'), `${o.label || tp('Counter')} −${step}`), plus = labelled(h('button', 'pb main', '+'), `${o.label || tp('Counter')} +${step}`), reset = h('button', 'mini-btn', tp('Reset'));
     box.style.setProperty('--q', o.color || 'var(--gpuclock)');
     box.append(h('div', 'timer-layout', h('div', 'w-title', o.label || en('Counter'), reset), num, h('div', 'pomo-btns', minus, plus)));
     // "Start from zero every day" also when the panel stays open over midnight (it is never rebuilt then)
-    const fresh = () => { const today = new Date().toDateString(); if (o.daily !== false && st.day !== today) { st = { n: 0, day: today }; num.textContent = st.n; } };
-    const set = (n) => { st.n = n; st.day = new Date().toDateString(); store.set(key, st); num.textContent = st.n; };
+    const fresh = () => {
+      const today = dayToday();
+      if (!today) return;
+      if (!st.day) { st.day = today; if (st.n) store.set(key, st); } // counted before the day was known
+      else if (o.daily !== false && st.day !== today) { st = { n: 0, day: today }; num.textContent = st.n; }
+    };
+    const set = (n) => { st.n = n; st.day = dayToday() || st.day; store.set(key, st); num.textContent = st.n; };
     plus.addEventListener('click', () => { haptic(); fresh(); set(st.n + step); });
     minus.addEventListener('click', () => { haptic(); fresh(); set(st.n - step); });
     reset.addEventListener('click', () => { haptic(); set(0); });
@@ -247,8 +269,9 @@ W['water-intake'] = {
       remaining.textContent = text('{amount} remaining').replace('{amount}', () => ml(Math.max(0, goal - state.total)));
     };
     const fresh = now => {
-      const day = now.toDateString();
-      if (state?.day === day && state.interval === interval) return;
+      const day = dayToday() || state?.day || null;
+      if (state && !state.day && day) { state.day = day; save(); } // logged before the day was known
+      if (state && state.day === day && state.interval === interval) return;
       state = { day, total: state?.day === day ? state.total : 0, interval, due: interval ? +now + interval : null };
       save();
       render();
@@ -385,37 +408,180 @@ W.quote = {
   },
 };
 
+// The list of a Checklist without an items option (widgets.json and the agent's ChecklistEdit use the same one).
+const CL_DEFAULT = ['Water the plants', 'Stretch', 'Inbox zero'];
+// The items as the agent reads them (ChecklistEdit.Read): a text, a number or true/false counts, any other entry (null,
+// a list, an object) is left out, so a row's index is the same on both sides and a rename or remove finds its item.
+const clItems = (v) => lines(Array.isArray(v) ? v.filter((x) => ['string', 'number', 'boolean'].includes(typeof x)) : v, CL_DEFAULT);
+const CL_MAX_LENGTH = 120, CL_MAX_ITEMS = 50; // as the agent checks them (ChecklistEdit)
+const sameList = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]);
+// a line break or other control character, which the agent refuses in an item
+const clBadText = (s) => [...s].some((c) => { const n = c.charCodeAt(0); return n < 32 || (n >= 127 && n < 160) || n === 0x2028 || n === 0x2029; });
+
+/**
+ * The ticked rows once the list changed from `before` to `after` (on another phone, in Settings, or a reload). A row
+ * whose text is the same at the same place keeps its tick; any other ticked text goes to the row with that text at the
+ * same rank among its duplicates, else to the first unticked row with that text, so a tick follows its item when a
+ * row above it is removed or renamed, and twins keep their count. A text that is gone takes its tick with it.
+ */
+export function remapTicks(before, done, after) {
+  return [...remapRows(before, done, after).values()].sort((a, b) => a - b);
+}
+/** The same as a map from each row to its new place, never two rows to one. */
+function remapRows(before, done, after) {
+  const to = new Map(), keep = new Set(), moved = [];
+  for (const i of done) {
+    if (!Number.isInteger(i) || i < 0 || i >= before.length) continue;
+    if (after[i] === before[i]) { keep.add(i); to.set(i, i); }
+    else moved.push({ i, text: before[i], rank: before.slice(0, i).filter((x) => x === before[i]).length });
+  }
+  for (const { i, text, rank } of moved) {
+    const rows = after.map((x, k) => (x === text ? k : -1)).filter((k) => k >= 0);
+    const j = rows[rank] != null && !keep.has(rows[rank]) ? rows[rank] : rows.find((k) => !keep.has(k));
+    if (j != null) { keep.add(j); to.set(i, j); }
+  }
+  return to;
+}
+
+// A row's daily streak: `end` is the last day it was ticked, `run` the days in a row up to it, `days` its last ticked
+// days (CL_DAYS at most), all as day numbers of the local calendar, so they turn at the ticks' midnight. Null for a row
+// that was never ticked.
+const CL_DAYS = 14;
+const CL_FIRST_DAY = 20454; // 1 January 2026: a clock before it is a phone that has not got the time yet
+const clDay = (d = dayTime()) => Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5);
+// how many of `days` are in a row up to the last one
+const clRow = (days) => { let n = 1; while (n < days.length && days[days.length - n - 1] === days[days.length - 1] - n) n++; return n; };
+/**
+ * A streak as it stands on day `today`. Days after it (a clock that ran ahead and was put right, a flight west) don't
+ * count: the streak goes back to the last ticked day before them, as long as its kept days show.
+ */
+export function streakOn(s, today) {
+  if (!s || s.end <= today) return s || null;
+  const days = s.days.filter((d) => d <= today);
+  if (!days.length) return null;
+  const end = days[days.length - 1], gone = s.end - end;
+  const unbroken = s.run > gone && gone === s.days.length - days.length;
+  return { end, run: unbroken ? s.run - gone : clRow(days), days };
+}
+/** The streak with day `today` ticked, or its tick taken back, which leaves the one before it. */
+export function streakTick(stored, today, on) {
+  if (today < CL_FIRST_DAY) return stored || null;
+  const s = streakOn(stored, today);
+  if (on) {
+    if (s?.end === today) return s;
+    return { end: today, run: s?.end === today - 1 ? s.run + 1 : 1, days: [...(s?.days || []), today].slice(-CL_DAYS) };
+  }
+  if (s?.end !== today) return s;
+  const days = s.days.slice(0, -1);
+  if (!days.length) return null;
+  const end = days[days.length - 1];
+  return { end, run: end === today - 1 ? Math.max(1, s.run - 1) : clRow(days), days };
+}
+
 W.checklist = {
   needs: ['tick'],
   create(box, { o, page, w }) {
-    const items = lines(o.items, ['Water the plants', 'Stretch', 'Inbox zero']);
+    let items = clItems(o.items);
     const key = `cl:${page.id}/${w.id}`;
-    const day = () => new Date().toDateString();
-    let st = store.get(key, null) || { day: day(), done: [] };
+    const day = dayToday;
+    const stored = store.get(key, null);
+    let st = stored || { day: day(), done: [] };
+    let migrated = false;
     // Done used to be the item texts, so two rows with the same text toggled together. It is now the row
     // indexes, so each row is its own task. A stored list of texts keeps showing what it showed before: every
     // row whose text is in it stays ticked (both "Stretch" rows, when "Stretch" was ticked).
     if (st.done.some((x) => typeof x === 'string')) {
       const texts = new Set(st.done.filter((x) => typeof x === 'string'));
       st.done = items.map((it, i) => (texts.has(it) ? i : -1)).filter((i) => i >= 0);
+      st.items = [...items];
+      migrated = true;
     }
-    const fresh = () => { if (o.daily !== false && st.day !== day()) st = { day: day(), done: [] }; };
+    const streaks = !!o.streaks && o.daily !== false;
+    // Ticks and streaks follow their row's text together, in one mapping: rows of the same name keep their own.
+    const moveRows = (state, after) => {
+      const before = state.items, kept = state.streaks;
+      const to = remapRows(before, before.map((_, i) => i).filter((i) => state.done.includes(i) || kept?.[i]), after);
+      state.done = state.done.filter((i) => to.has(i)).map((i) => to.get(i)).sort((x, y) => x - y);
+      if (kept) {
+        state.streaks = Array.from(after, () => null);
+        for (const [i, j] of to) if (kept[i]) state.streaks[j] = kept[i];
+      }
+      state.items = [...after];
+    };
+    // The ticks are row indexes, kept with the texts they were ticked against (st.items): when the list changed since
+    // (edited on another phone or in Settings), they follow their texts rather than stay on the same rows. A state
+    // saved before the texts were kept keeps its indexes.
+    const sync = () => {
+      if (!Array.isArray(st.items)) st.items = [...items];
+      else if (!sameList(st.items, items)) {
+        moveRows(st, items);
+      }
+      else return false;
+      return true;
+    };
+    if ((sync() || migrated) && stored && !PREVIEW) store.set(key, st);
+    // A new day starts with nothing ticked, its streaks kept. A day that comes again (a flight west) has its ticks back.
+    const fresh = () => {
+      const now = day();
+      if (!now) return; // the computer's day is not known yet
+      if (!st.day) { st.day = now; if (st.done.length && !PREVIEW) store.set(key, st); } // ticked before the day was known
+      if (o.daily === false || st.day === now) return;
+      const today = clDay(), kept = st.streaks;
+      st = { day: now, done: streaks && kept ? kept.map((s, i) => (streakOn(s, today)?.end === today ? i : -1)).filter((i) => i >= 0) : [], items: Array.isArray(st.items) ? st.items : [...items] };
+      if (kept) st.streaks = kept;
+    };
+    // today's ticks made while the option was off, or before the day was known: each streak ends today only if its row is ticked
+    const countTicked = () => {
+      const today = clDay(), had = st.streaks || [];
+      if (!streaks || !day() || today < CL_FIRST_DAY) return false;
+      let changed = false;
+      const next = items.map((_, i) => {
+        const on = st.done.includes(i);
+        if ((streakOn(had[i], today)?.end === today) === on) return had[i] || null;
+        changed = true;
+        return streakTick(had[i], today, on);
+      });
+      if (changed) st.streaks = next;
+      return changed;
+    };
+    const streakView = (stored, today) => {
+      const s = streakOn(stored, today);
+      const dots = h('span', 'cl-days');
+      for (let d = today - CL_DAYS + 1; d <= today; d++) dots.append(h('i', s?.days.includes(d) ? 'on' : ''));
+      // still alive when yesterday was the last day: today is not over yet
+      const run = s && s.end >= today - 1 ? s.run : 0;
+      const count = h('span', 'cl-run', String(run));
+      dots.setAttribute('aria-hidden', 'true');
+      count.setAttribute('aria-hidden', 'true');
+      return [dots, count, h('span', 'sr-only', ' ' + t('w.checklist.streak', { n: run }))];
+    };
     const head = h('span', 'w-sub');
     const list = h('div', 'cl-list');
-    box.append(h('div', 'w-title', o.title || t('time.today'), head), list);
+    const title = h('div', 'w-title', o.title || t('time.today'), head);
+    box.append(title, list);
     const render = () => {
       fresh();
+      const moved = sync();
+      if ((countTicked() || moved) && !PREVIEW && store.get(key, null)) store.set(key, st);
       const n = items.filter((_, i) => st.done.includes(i)).length;
       head.textContent = `${n} / ${items.length}`;
       box.classList.toggle('all', n === items.length && n > 0);
+      box.classList.toggle('streaks', streaks);
+      const today = clDay();
       list.replaceChildren(...items.map((it, i) => {
         const done = st.done.includes(i);
         const row = h('button', 'cl-i' + (done ? ' done' : ''), h('span', 'cl-box', done ? icon('check') : ''), h('span', 'cl-t', it));
+        if (streaks) row.append(...streakView(st.streaks?.[i], today));
         row.addEventListener('click', () => {
           haptic();
           fresh();
+          if (streaks && day()) {
+            st.streaks = Array.from(items, (_, j) => st.streaks?.[j] || null);
+            st.streaks[i] = streakTick(st.streaks[i], clDay(), !st.done.includes(i));
+          }
           st.done = st.done.includes(i) ? st.done.filter((x) => x !== i) : [...st.done, i];
-          st.day = day();
+          st.day = day() || st.day;
+          st.items = [...items];
           store.set(key, st);
           render();
         });
@@ -424,6 +590,193 @@ W.checklist = {
     };
     let lastDay = day();
     render();
+    // Editing the items from the phone (#1252): each add, rename or remove is one narrow write to the agent, which
+    // changes only this widget's items, so every phone shows the same list. Not in the editor preview, and not for a
+    // widget inside another one (a Smart Stack's ids hold a ':'), which has no place of its own in the settings.
+    if (!PREVIEW && !String(w.id).includes(':')) {
+      const edit = h('button', 'cl-edit-b', '✎');
+      edit.type = 'button';
+      edit.title = t('w.checklist.edit');
+      edit.setAttribute('aria-label', t('w.checklist.edit'));
+      edit.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!$('overview').hidden) return;
+        haptic();
+        openEditor();
+      });
+      title.append(edit);
+    }
+
+    // The tick state and the widget after this phone's own change was stored as `after` (version `v`), sent over the
+    // settings version `sentWith`.
+    const applySaved = (op, index, before, after, mark, v, sentWith) => {
+      // read the stored ticks again: the page may have been rebuilt (and ticked) while the editor was open
+      const s = store.get(key, null) || st;
+      // ticks already kept against the saved list (the page was rebuilt from it while the answer was on its way, and
+      // perhaps ticked) stay as they are
+      const current = Array.isArray(s.items) && sameList(s.items, after);
+      // the list the editor showed may be newer than the ticks (a conflict reloaded it): first move the ticks onto it
+      if (!current && Array.isArray(s.done) && Array.isArray(s.items) && !sameList(s.items, before)) {
+        moveRows(s, before);
+      }
+      if (!current && Array.isArray(s.done) && sameList(s.items, before)) {
+        // this phone's own change, by its index: a removed row's tick goes, the ticks below it move up, and a renamed
+        // row keeps its tick. A snapshot of another list is left to the text remap in sync().
+        if (op === 'remove') {
+          s.done = s.done.filter((i) => i !== index).map((i) => (i > index ? i - 1 : i));
+          s.streaks?.splice(index, 1);
+        }
+        s.items = [...after];
+      }
+      st = s;
+      if (store.get(key, null) || st.done.length) store.set(key, st);
+      items = after;
+      o.items = after;
+      // The change went over newer settings than the panel holds (a conflict reloaded the list): read them all, rather
+      // than stamp the panel's older ones with this version, which would keep the other changes away
+      if (String(sentWith) !== String(cfgVersion)) loadConfig();
+      // a config read that started while the save was on its way may or may not hold it: read once more, after it
+      else if (configReadSince(mark)) loadConfig();
+      // no read since: the panel's config gets the items, then the version, so an older read can't bring the old list back
+      else {
+        const saved = (cfg.pages || []).find((p) => p.id === page.id)?.widgets?.find((x) => x.id === w.id);
+        if (saved) { saved.options = { ...(saved.options || {}), items: after }; store.set('cfg', cfg); }
+        localWriteStored(v);
+      }
+      if (box.isConnected) render();
+      else buildLayout(); // a refresh rebuilt the page under the editor: draw the new widget from the updated config
+    };
+
+    const openEditor = () => {
+      // the editor keeps its own list and version: the one each answer brings, or the agent's after a conflict
+      let shown = [...items], version = cfgVersion, busy = false;
+      const wrap = h('div', 'note-edit cl-edit'); // .note-edit: Escape and Back close it (main.js)
+      const vv = window.visualViewport;
+      const fit = () => {
+        if (!wrap.isConnected) { vv.removeEventListener('resize', fit); return; }
+        wrap.style.top = vv.offsetTop + 'px';
+        wrap.style.height = vv.height + 'px';
+        wrap.style.bottom = 'auto';
+      };
+      vv?.addEventListener('resize', fit);
+      const close = () => { vv?.removeEventListener('resize', fit); wrap.remove(); };
+      wrap.close = close;
+      wrap.onclick = (e) => { if (e.target === wrap) close(); };
+      const btn = (cls, text) => { const b = h('button', cls, text); b.type = 'button'; return b; };
+      const field = (value) => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'cl-ed-in';
+        input.maxLength = CL_MAX_LENGTH;
+        input.value = value;
+        return input;
+      };
+      const card = h('div', 'cl-card');
+      const done = btn('btn primary sm', t('w.checklist.done'));
+      done.onclick = close;
+      const rows = h('div', 'cl-ed-list');
+      const input = field('');
+      input.placeholder = t('w.checklist.new');
+      input.enterKeyHint = 'enter';
+      const add = btn('btn sm', t('w.checklist.add'));
+      card.append(h('div', 'cl-ed-head', h('div', 'cl-ed-title', o.title || t('time.today')), done), rows, h('div', 'cl-ed-add', input, add));
+
+      const setBusy = (on) => {
+        busy = on;
+        // only the buttons: a field that is disabled loses its focus, and the phone's keyboard closes with it
+        card.querySelectorAll('button').forEach((c) => { if (c !== done) c.disabled = on; });
+        if (!on) add.disabled = shown.length >= CL_MAX_ITEMS;
+      };
+      const draw = () => {
+        rows.replaceChildren(...shown.map((text, i) => {
+          const name = btn('cl-ed-t', text);
+          name.title = t('w.checklist.rename');
+          const remove = btn('cl-ed-x', '✕');
+          remove.title = t('w.checklist.remove');
+          remove.setAttribute('aria-label', t('w.checklist.remove'));
+          remove.onclick = () => send('remove', i, null, text);
+          const row = h('div', 'cl-ed-row', name, remove);
+          name.onclick = () => rename(row, i, text);
+          return row;
+        }));
+        setBusy(busy);
+      };
+      // tap an item: it turns into a field with Save and Cancel
+      const rename = (row, i, text) => {
+        if (busy) return;
+        const entry = field(text);
+        const save = btn('btn primary sm', t('w.checklist.save'));
+        const cancel = btn('btn sm', t('w.checklist.cancel'));
+        const commit = () => {
+          const value = entry.value.trim();
+          if (!value || value === text) { draw(); return; }
+          send('rename', i, value, text);
+        };
+        entry.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commit(); } };
+        save.onclick = commit;
+        cancel.onclick = draw;
+        row.classList.add('editing');
+        row.replaceChildren(entry, save, cancel);
+        // on a short screen the row being renamed moves to the top of the list (style.css), above the keyboard
+        if (getComputedStyle(row).order !== '0') rows.scrollTop = 0;
+        entry.focus();
+        entry.select();
+      };
+      // the agent's list, without applying the rest of its config: a rebuild now would replace the widget under the editor
+      const reload = async () => {
+        const current = await api('/config').catch(() => null);
+        if (!current?.config || current.version == null || !wrap.isConnected) return;
+        const saved = (current.config.pages || []).find((p) => p.id === page.id)?.widgets?.find((x) => x.id === w.id);
+        if (!saved) { close(); return; } // the widget is gone
+        shown = clItems(saved.options?.items);
+        version = current.version;
+      };
+      const send = async (op, index, text, expect) => {
+        if (busy) return;
+        if (text != null && clBadText(text)) { toast(t('w.checklist.failed')); return; }
+        const before = shown, sentWith = version;
+        let keep = false; // a rename that failed stays open with its text
+        setBusy(true);
+        try {
+          let path = '/widget/' + encodeURIComponent(page.id) + '/' + encodeURIComponent(w.id) + '/checklist?op=' + op
+            + '&version=' + encodeURIComponent(version ?? '');
+          if (index != null) path += '&index=' + index;
+          if (text != null) path += '&text=' + encodeURIComponent(text);
+          if (expect != null) path += '&expect=' + encodeURIComponent(expect);
+          const mark = configMark();
+          const result = await api(path, 'POST', 8000);
+          const after = Array.isArray(result?.items) ? result.items.map(String) : before;
+          shown = after;
+          if (result?.version != null) version = result.version;
+          if (op === 'add' && input.value.trim() === text) input.value = '';
+          applySaved(op, index, before, after, mark, result?.version, sentWith);
+        } catch (error) {
+          if (error?.status === 409 || error?.status == null) {
+            // the list changed elsewhere, or no answer came (the agent may have stored it): show the agent's list. Its
+            // version makes a repeat safe, since a change already stored no longer matches its index and text.
+            await reload();
+            toast(t(error?.status === 409 ? 'w.checklist.changed' : 'w.checklist.failed'));
+          } else {
+            keep = op === 'rename';
+            toast(t('w.checklist.failed'));
+          }
+        } finally {
+          busy = false;
+          if (wrap.isConnected) {
+            if (keep) setBusy(false);
+            else draw();
+            if (op === 'add') input.focus();
+          }
+        }
+      };
+      add.onclick = () => { const v = input.value.trim(); if (v) send('add', null, v, null); };
+      input.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add.onclick(); } };
+
+      draw();
+      wrap.append(card);
+      document.body.append(wrap);
+    };
+
     return { update() { if (day() !== lastDay) { lastDay = day(); render(); } } };
   },
 };
@@ -452,7 +805,7 @@ W.wordclock = {
     let shown = '', shownDay = '';
     return {
       update() {
-        const now = new Date();
+        const now = wallNow();
         const day = now.toDateString();
         if (day !== shownDay) {
           shownDay = day;
